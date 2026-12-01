@@ -98,6 +98,7 @@ static void ConfigureBilling(IServiceCollection services, IConfiguration configu
 
     services.AddHostedService(serviceProvider => new CalculatorApiStartupProbe(
         serviceProvider.GetRequiredService<IEprCalculatorApiClient>(),
+        serviceProvider.GetRequiredService<IEprCommonDataApiClient>(),
         serviceProvider.GetRequiredService<ILogger<CalculatorApiStartupProbe>>(),
         TimeSpan.FromSeconds(60),
         serviceProvider.GetRequiredService<HeaderPropagationValues>()));

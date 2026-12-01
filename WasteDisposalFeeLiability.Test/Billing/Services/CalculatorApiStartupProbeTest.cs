@@ -7,53 +7,80 @@ using NSubstitute.ExceptionExtensions;
 using WasteDisposalFeeLiability.Billing.Clients;
 using WasteDisposalFeeLiability.Billing.Config;
 using WasteDisposalFeeLiability.Billing.Services;
+using WasteDisposalFeeLiability.Organisations.Clients;
+using WasteDisposalFeeLiability.Organisations.Config;
+using WasteDisposalFeeLiability.Organisations.Models;
 
 namespace WasteDisposalFeeLiability.Test.Billing.Services;
 
 public class CalculatorApiStartupProbeTest
 {
     private readonly IEprCalculatorApiClient mockEprCalculatorApiClient = Substitute.For<IEprCalculatorApiClient>();
+    private readonly IEprCommonDataApiClient mockEprCommonDataApiClient = Substitute.For<IEprCommonDataApiClient>();
     private readonly FakeLogger<CalculatorApiStartupProbe> fakeLogger = new();
     private readonly CalculatorApiStartupProbe probe;
 
     public CalculatorApiStartupProbeTest()
     {
+        mockEprCommonDataApiClient
+            .GetBillingOrganisations(null, null, Arg.Any<CancellationToken>())
+            .Returns([]);
+
         probe = new CalculatorApiStartupProbe(
-            mockEprCalculatorApiClient, fakeLogger, TimeSpan.FromSeconds(1), new HeaderPropagationValues());
+            mockEprCalculatorApiClient,
+            mockEprCommonDataApiClient,
+            fakeLogger,
+            TimeSpan.FromSeconds(1),
+            new HeaderPropagationValues());
     }
 
     [Fact]
-    public async Task ProbeAsync_ReachesCalculatorApiThroughHeaderPropagationOutsideAnHttpRequest()
+    public async Task ProbeAsync_ReachesBothApisThroughHeaderPropagationOutsideAnHttpRequest()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        var requestSent = false;
+        var requestedHosts = new List<string>();
 
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHttpContextAccessor();
         services.Configure<EprCalculatorApiSettings>(settings => settings.BaseUrl = "https://calculator-api.test");
+        services.Configure<EprCommonDataApiSettings>(settings => settings.BaseUrl = "https://common-data-api.test");
         services.AddHeaderPropagation(options => options.Headers.Add("x-cdp-request-id"));
         services
             .AddHttpClient<IEprCalculatorApiClient, EprCalculatorApiClient>()
             .AddHeaderPropagation()
-            .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(() =>
+            .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(request =>
             {
-                requestSent = true;
+                requestedHosts.Add(request.RequestUri!.Host);
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }));
+        services
+            .AddHttpClient<IEprCommonDataApiClient, EprCommonDataApiClient>()
+            .AddHeaderPropagation()
+            .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(request =>
+            {
+                requestedHosts.Add(request.RequestUri!.Host);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"organisationsDetails":[]}""", System.Text.Encoding.UTF8, "application/json"),
+                };
             }));
         await using var serviceProvider = services.BuildServiceProvider();
 
         var realClientProbe = new CalculatorApiStartupProbe(
             serviceProvider.GetRequiredService<IEprCalculatorApiClient>(),
+            serviceProvider.GetRequiredService<IEprCommonDataApiClient>(),
             fakeLogger,
             TimeSpan.Zero,
             serviceProvider.GetRequiredService<HeaderPropagationValues>());
 
         await realClientProbe.ProbeAsync(cancellationToken);
 
-        Assert.True(requestSent);
-        var message = Assert.Single(fakeLogger.LoggedMessages);
-        Assert.Contains("correctly reported no billing file", message);
+        Assert.Equal(["calculator-api.test", "common-data-api.test"], requestedHosts);
+        Assert.Collection(
+            fakeLogger.LoggedMessages,
+            message => Assert.Contains("correctly reported no billing file", message),
+            message => Assert.Contains("returned 0 billing organisations", message));
     }
 
     [Fact]
@@ -67,7 +94,7 @@ public class CalculatorApiStartupProbeTest
 
         await probe.ProbeAsync(cancellationToken);
 
-        Assert.Single(fakeLogger.LoggedLevels, LogLevel.Information);
+        AssertLogged("correctly reported no billing file");
     }
 
     [Fact]
@@ -82,7 +109,7 @@ public class CalculatorApiStartupProbeTest
         await probe.StartAsync(cancellationToken);
         await probe.ExecuteTask!;
 
-        Assert.Single(fakeLogger.LoggedLevels, LogLevel.Information);
+        AssertLogged("correctly reported no billing file");
     }
 
     [Fact]
@@ -96,7 +123,7 @@ public class CalculatorApiStartupProbeTest
 
         await probe.ProbeAsync(cancellationToken);
 
-        Assert.Single(fakeLogger.LoggedLevels, LogLevel.Information);
+        AssertLogged("Calculator API startup check failed");
     }
 
     [Fact]
@@ -111,7 +138,7 @@ public class CalculatorApiStartupProbeTest
 
         await probe.ProbeAsync(cancellationToken);
 
-        Assert.Single(fakeLogger.LoggedLevels, LogLevel.Information);
+        AssertLogged("unexpectedly a billing file was returned");
         Assert.False(innerStream.CanRead, "the response stream should have been disposed");
     }
 
@@ -129,10 +156,71 @@ public class CalculatorApiStartupProbeTest
         await mockEprCalculatorApiClient.Received(1).DownloadBillingFile(-1, cancellationTokenSource.Token);
     }
 
-    private sealed class StubHandler(Func<HttpResponseMessage> respond) : HttpMessageHandler
+    [Fact]
+    public async Task ProbeAsync_WhenCommonDataApiReturnsOrganisations_LogsTheCount()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var organisation = new OrganisationDetails
+        {
+            OrganisationId = "1",
+            OrganisationName = null,
+            OrganisationTradingName = null,
+            FinancialYear = "2025-26",
+            ApprovedDate = DateTime.UtcNow,
+            CompaniesHouseNumber = null,
+            HomeNationCode = null,
+            ServiceOfNoticeAddrLine1 = null,
+            ServiceOfNoticeAddrLine2 = null,
+            ServiceOfNoticeAddrCity = null,
+            ServiceOfNoticeAddrCounty = null,
+            ServiceOfNoticeAddrCountry = null,
+            ServiceOfNoticeAddrPostcode = null,
+            ServiceOfNoticeAddrPhoneNumber = null,
+            SoleTraderFirstName = null,
+            SoleTraderLastName = null,
+            SoleTraderPhoneNumber = null,
+            SoleTraderEmail = null,
+            PrimaryContactPersonFirstName = null,
+            PrimaryContactPersonLastName = null,
+            PrimaryContactPersonPhoneNumber = null,
+            PrimaryContactPersonEmail = null,
+        };
+
+        mockEprCommonDataApiClient
+            .GetBillingOrganisations(null, null, Arg.Any<CancellationToken>())
+            .Returns([organisation, organisation with { OrganisationId = "2" }]);
+
+        await probe.ProbeAsync(cancellationToken);
+
+        AssertLogged("common-data-api returned 2 billing organisations");
+    }
+
+    [Fact]
+    public async Task ProbeAsync_WhenCommonDataApiCallFails_LogsInformationAndStillProbesCalculatorApi()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        mockEprCommonDataApiClient
+            .GetBillingOrganisations(null, null, Arg.Any<CancellationToken>())
+            .ThrowsAsync(new HttpRequestException("proxy tunnel failed"));
+
+        await probe.ProbeAsync(cancellationToken);
+
+        AssertLogged("Common Data API startup check failed");
+        Assert.Contains(fakeLogger.LoggedMessages, message => message.Contains("proxy tunnel failed"));
+        await mockEprCalculatorApiClient.Received(1).DownloadBillingFile(-1, cancellationToken);
+    }
+
+    private void AssertLogged(string expectedMessage)
+    {
+        Assert.All(fakeLogger.LoggedLevels, level => Assert.Equal(LogLevel.Information, level));
+        Assert.Contains(fakeLogger.LoggedMessages, message => message.Contains(expectedMessage));
+    }
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(respond());
+            Task.FromResult(respond(request));
     }
 
     private sealed class FakeLogger<T> : ILogger<T>
