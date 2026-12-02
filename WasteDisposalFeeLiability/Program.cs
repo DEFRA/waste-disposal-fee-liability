@@ -6,7 +6,11 @@ using WasteDisposalFeeLiability.Billing.Services;
 using WasteDisposalFeeLiability.Organisations.Clients;
 using WasteDisposalFeeLiability.Organisations.Config;
 using WasteDisposalFeeLiability.Organisations.Endpoints;
+using Amazon.SecurityToken;
+using Azure.Core;
+using Microsoft.Extensions.Options;
 using WasteDisposalFeeLiability.Utils;
+using WasteDisposalFeeLiability.Utils.Auth;
 using WasteDisposalFeeLiability.Utils.Http;
 using WasteDisposalFeeLiability.Utils.HealthChecks;
 using System.Diagnostics.CodeAnalysis;
@@ -53,7 +57,7 @@ static void ConfigureServices(WebApplicationBuilder builder)
     services.AddHttpContextAccessor();
 
     ConfigureHeaderPropagation(services, configuration);
-    ConfigureHttpClients(services);
+    ConfigureHttpClients(services, configuration, builder.Environment);
     ConfigureBilling(services, configuration);
     ConfigureOrganisations(services, configuration);
 
@@ -75,16 +79,46 @@ static void ConfigureHeaderPropagation(IServiceCollection services, IConfigurati
 }
 
 [ExcludeFromCodeCoverage]
-static void ConfigureHttpClients(IServiceCollection services)
+static void ConfigureHttpClients(IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
 {
     services.AddTransient<ProxyHttpMessageHandler>();
 
-    // NOTE: these calls carry no authentication for now. The original Azure implementation attached
-    // an Entra ID bearer token acquired via Managed Identity - that mechanism doesn't exist on AWS/CDP,
-    // and no replacement (IAM-based service-to-service auth, mTLS, etc) has been decided yet. Revisit
-    // once calculator-api's own CDP migration settles on an inter-service auth story.
-    services.AddHttpClientWithTracing<IEprCalculatorApiClient, EprCalculatorApiClient>();
+    ConfigureEntraId(services, configuration, environment);
+    services.AddTransient<EprCalculatorApiAuthHandler>();
+    services
+        .AddHttpClientWithTracing<IEprCalculatorApiClient, EprCalculatorApiClient>()
+        .AddHttpMessageHandler<EprCalculatorApiAuthHandler>();
+
+    // The common data API doesn't require authentication
     services.AddHttpClientWithTracing<IEprCommonDataApiClient, EprCommonDataApiClient>();
+}
+
+[ExcludeFromCodeCoverage]
+static void ConfigureEntraId(IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
+{
+    var entraIdOptions = services
+        .AddOptions<EntraIdSettings>()
+        .Bind(configuration.GetSection(EntraIdSettings.SectionName));
+
+    // Locally the Azure CLI sign-in is used, which needs none of these
+    if (!environment.IsDevelopment())
+    {
+        entraIdOptions
+            .Validate(
+                settings => !string.IsNullOrWhiteSpace(settings.TenantId)
+                    && !string.IsNullOrWhiteSpace(settings.ClientId)
+                    && !string.IsNullOrWhiteSpace(settings.FederatedCredentialsAudience),
+                "EntraId:TenantId, EntraId:ClientId and EntraId:FederatedCredentialsAudience are required.")
+            .ValidateOnStart();
+    }
+
+    // Uses the service's task role, and the region from AWS_REGION
+    services.AddSingleton<IAmazonSecurityTokenService>(_ => new AmazonSecurityTokenServiceClient());
+    services.AddSingleton<AwsWebIdentityTokenProvider>();
+    services.AddSingleton<TokenCredential>(serviceProvider => EntraIdCredentialFactory.Create(
+        serviceProvider.GetRequiredService<IOptions<EntraIdSettings>>().Value,
+        serviceProvider.GetRequiredService<AwsWebIdentityTokenProvider>,
+        environment.IsDevelopment()));
 }
 
 [ExcludeFromCodeCoverage]

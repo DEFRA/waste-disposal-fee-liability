@@ -9,4 +9,10 @@ public class EprCalculatorApiSettings
     [Required]
     [Url]
     public string BaseUrl { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The Entra ID scope to request access tokens for, e.g. api://{calculator-api-client-id}/.default.
+    /// </summary>
+    [Required]
+    public string Scope { get; set; } = string.Empty;
 }
