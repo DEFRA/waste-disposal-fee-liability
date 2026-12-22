@@ -49,7 +49,7 @@ public class EprCalculatorApiClientTest
         Assert.NotNull(handler.LastRequest);
         Assert.Equal(HttpMethod.Get, handler.LastRequest.Method);
         Assert.Equal(
-            new Uri($"https://calculator-api.test/v1/downloadBillingJson/{runId}"),
+            new Uri($"https://calculator-api.test/v1/downloadBillingFile/{runId}"),
             handler.LastRequest.RequestUri);
     }
 
