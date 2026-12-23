@@ -30,7 +30,7 @@ public class EprCalculatorApiClient(
     {
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
-            $"{eprCalculatorApiSettings.Value.BaseUrl.TrimEnd('/')}/v1/downloadBillingFile/{runId}");
+            $"{eprCalculatorApiSettings.Value.BaseUrl.TrimEnd('/')}/v1/downloadBillingJson/{runId}");
 
         // Ask for gzip only when our caller accepts it, so the compressed bytes can be passed straight through.
         if (AcceptsGzip(httpContextAccessor.HttpContext?.Request.Headers.AcceptEncoding ?? StringValues.Empty))
